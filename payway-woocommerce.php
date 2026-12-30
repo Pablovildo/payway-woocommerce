@@ -3,7 +3,7 @@
  * Plugin Name:          Payway para WooCommerce
  * Plugin URI:           https://github.com/Pablovildo/payway-woocommerce
  * Description:          Cobra con tarjeta en Argentina con Payway (ex Decidir) y entrega a ClearSale los datos que necesita el análisis de fraude. Plugin independiente, no oficial.
- * Version:              0.1.0
+ * Version:              0.1.1
  * Requires at least:    6.5
  * Requires PHP:         7.4
  * Requires Plugins:     woocommerce
@@ -17,7 +17,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'PWFW_VERSION', '0.1.0' );
+define( 'PWFW_VERSION', '0.1.1' );
 define( 'PWFW_FILE', __FILE__ );
 
 spl_autoload_register(

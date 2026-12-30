@@ -2,7 +2,7 @@
 
 **Español** · [English](guide.en.md) · [Português](guia.pt-BR.md)
 
-Versión documentada: 0.1.0. Última actualización: 30 de diciembre de 2026.
+Versión documentada: 0.1.1. Última actualización: 30 de diciembre de 2026.
 
 ## 1. Resumen
 
@@ -136,7 +136,7 @@ Si en ClearSale se configuró un campo propio para el documento del comprador, e
 - Se cobra el total actual del pedido. Payway puede rechazar un importe fuera del rango configurado para el comercio.
 - Si no se puede cobrar, el pedido vuelve a "En espera" y el motivo queda en las notas.
 - Cancelar un pedido ya cobrado **no** devuelve el dinero: usa **Reembolsar**.
-- Si Payway no confirma una devolución, revisa el pago en su panel antes de repetirla.
+- Si Payway no confirma una devolución, revisa el pago en su panel antes de repetirla. Al repetirla, el plugin compara el saldo con Payway: si ya estaba hecha, solo la registra; si los importes no coinciden, no devuelve nada.
 
 ## 8. Seguridad y privacidad
 
@@ -171,7 +171,7 @@ Si usas CSP, permite en `connect-src`: `https://ventasonline.payway.com.ar` y, p
 | Envío de esos pedidos al sandbox real de ClearSale | Aceptados con todos los datos de la tabla anterior |
 | Ningún envío del navegador a la tienda contiene el número ni el código | Comprobado en las tres páginas |
 | Rechazos, respuestas perdidas, doble clic y cortes, con respuestas simuladas | Correctos |
-| WordPress 7.2 con WooCommerce 11.4 (con y sin HPOS) y WordPress 6.5 con WooCommerce 8.2 | Correctos, con PHP 8.3 |
+| WordPress 7.2 con WooCommerce 11.4 (con y sin HPOS) y WordPress 6.5 con WooCommerce 8.2 (este último con la versión 0.1.0) | Correctos, con PHP 8.3 |
 
 Dos aclaraciones sobre esas compras:
 

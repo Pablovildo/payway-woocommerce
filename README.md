@@ -4,7 +4,7 @@
 
 Plugin de WooCommerce para cobrar con tarjeta en Argentina con Payway (ex Decidir). Entrega a [Antifraude ClearSale para WooCommerce](https://github.com/Pablovildo/clearsale-woocommerce) todos los datos que necesita el análisis de fraude. Es un proyecto independiente, no un producto oficial de Payway ni de ClearSale.
 
-**Estado: 0.1.0, en desarrollo.** Probado con los ambientes de prueba reales de Payway y ClearSale. Faltan una compra manual y pruebas con las claves del comercio: no usar en producción.
+**Estado: 0.1.1, en desarrollo.** Probado con los ambientes de prueba reales de Payway y ClearSale. Faltan una compra manual y pruebas con las claves del comercio: no usar en producción.
 
 ## Qué hace
 

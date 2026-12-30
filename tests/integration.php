@@ -106,8 +106,9 @@ add_filter(
 			return $after( http( 200, $bank[ $id ] ) );
 		}
 		if ( 'POST' === $method ) {
-			$bank[ $id ]['amount'] -= $body['amount'] ?? $bank[ $id ]['amount'];
-			$bank[ $id ]['status']  = $bank[ $id ]['amount'] ? 'approved' : 'annulled';
+			// Sin importe anula y deja el importe original; con importe, lo resta.
+			$bank[ $id ]['amount'] -= $body['amount'] ?? 0;
+			$bank[ $id ]['status']  = isset( $body['amount'] ) && $bank[ $id ]['amount'] ? 'approved' : 'annulled';
 			return $after( http( 201, array( 'id' => 1, 'status' => 'approved', 'amount' => $body['amount'] ?? 0 ) ) );
 		}
 		$payment = $bank[ $id ];
@@ -388,14 +389,30 @@ check( 'respuesta perdida, comprobada', gateway()->process_refund( $id, 20 ), tr
 $replies[] = array( 500, array() );
 check( 'no confirmada', is_wp_error( gateway()->process_refund( $id, 5 ) ) );
 $replies[] = array( 400, array( 'validation_errors' => array( array( 'code' => 'invalid_param', 'param' => 'amount' ) ) ) );
-check( 'rechazada', is_wp_error( gateway()->process_refund( $id, 5000 ) ) );
+check( 'rechazada', is_wp_error( gateway()->process_refund( $id, 5 ) ) );
+check( 'más de lo que queda', is_wp_error( gateway()->process_refund( $id, 5000 ) ) );
 check( 'el resto', gateway()->process_refund( $id, 70 ), true );
-check( 'importes', array( $requests[ $start ][1], details( $id )['refunded'] ), array( array( 'amount' => 1010 ), 10010 ) );
+check( 'importes', array( $requests[ $start + 1 ][1], details( $id )['refunded'] ), array( array( 'amount' => 1010 ), 10010 ) );
 $id = order();
 pay( $id );
 $start = count( $requests );
 $refund = wc_create_refund( array( 'order_id' => $id, 'amount' => '100.10', 'refund_payment' => true ) );
-check( 'total', array( is_wp_error( $refund ), $requests[ $start ][1], fresh( $id )->get_status() ), array( false, array(), 'refunded' ) );
+check( 'total', array( is_wp_error( $refund ), $requests[ $start + 1 ][1], fresh( $id )->get_status() ), array( false, array(), 'refunded' ) );
+$id = order();
+pay( $id );
+$replies[] = 'lost';
+check( 'total con respuesta perdida, comprobada', array( gateway()->process_refund( $id, '100.10' ), details( $id )['refunded'], $bank[ details( $id )['id'] ]['amount'] ), array( true, 10010, 10010 ) );
+$id = order();
+pay( $id );
+$payment_id = details( $id )['id'];
+$bank[ $payment_id ]['amount'] -= 1000; // Payway devolvió, pero la tienda no llegó a guardarlo.
+$start = count( $requests );
+check( 'repetida: se registra sin devolver de nuevo', array( gateway()->process_refund( $id, 10 ), details( $id )['refunded'], count( $requests ) - $start ), array( true, 1000, 1 ) );
+$bank[ $payment_id ]['amount'] -= 123;
+check( 'no coincide con Payway: no devuelve', array( is_wp_error( gateway()->process_refund( $id, 10 ) ), $bank[ $payment_id ]['amount'] ), array( true, 8887 ) );
+$offline = true;
+check( 'sin conexión: no devuelve', array( is_wp_error( gateway()->process_refund( $id, 10 ) ), details( $id )['refunded'] ), array( true, 1000 ) );
+$offline = false;
 settings( array( 'testmode' => 'no' ) );
 $id    = order();
 $start = count( $requests );

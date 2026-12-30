@@ -517,6 +517,19 @@ final class Payments {
 		}
 	}
 
+	/** Centavos que quedan sin devolver en Payway, o null si no se sabe. */
+	private static function remaining( Api $api, $id ) {
+		try {
+			$current = $api->get( $id );
+		} catch ( ApiException $e ) {
+			return null;
+		}
+		if ( in_array( $current['status'] ?? '', array( 'annulled', 'refunded' ), true ) ) {
+			return 0; // Tras una devolución total, Payway deja el importe original.
+		}
+		return isset( $current['amount'] ) ? (int) $current['amount'] : null;
+	}
+
 	/**
 	 * Devuelve todo o una parte.
 	 *
@@ -545,21 +558,29 @@ final class Payments {
 			$payment = self::details( $order );
 			$api     = new Api( $payment['mode'] );
 			$left    = $payment['cents'] - $payment['refunded'] - $cents;
+			if ( $left < 0 ) {
+				return new \WP_Error( 'pwfw', __( 'El importe supera lo que queda por devolver.', 'payway-woocommerce' ) );
+			}
+			// Se compara con Payway: una devolución anterior pudo hacerse sin que la tienda la guardara.
+			$remaining = self::remaining( $api, $payment['id'] );
+			if ( null === $remaining ) {
+				return new \WP_Error( 'pwfw', __( 'No se pudo consultar el pago en Payway. No se devolvió nada: vuelve a intentar.', 'payway-woocommerce' ) );
+			}
+			$is_done = $remaining === $left;
+			if ( ! $is_done && $remaining !== $left + $cents ) {
+				return new \WP_Error( 'pwfw', __( 'Lo devuelto en Payway no coincide con el pedido. Revisa el pago en el panel de Payway. No se devolvió nada.', 'payway-woocommerce' ) );
+			}
 			try {
-				$is_total = 0 === $left && 0 === $payment['refunded'];
-				$api->refund( $payment['id'], $is_total ? null : $cents );
+				if ( ! $is_done ) {
+					$is_total = 0 === $left && 0 === $payment['refunded'];
+					$api->refund( $payment['id'], $is_total ? null : $cents );
+				}
 			} catch ( ApiException $e ) {
 				Logger::log( 'error', $order_id, 'devolución. ' . $e->getMessage() );
 				if ( ! $e->is_uncertain() ) {
 					return new \WP_Error( 'pwfw', $e->getMessage() );
 				}
-				// Payway informa en el pago el importe que queda sin devolver.
-				try {
-					$current = $api->get( $payment['id'] );
-				} catch ( ApiException $e ) {
-					$current = array();
-				}
-				if ( ! isset( $current['amount'] ) || (int) $current['amount'] !== $left ) {
+				if ( self::remaining( $api, $payment['id'] ) !== $left ) {
 					return new \WP_Error( 'pwfw', __( 'Payway no confirmó la devolución. Revisa el pago en el panel de Payway antes de repetirla.', 'payway-woocommerce' ) );
 				}
 			}

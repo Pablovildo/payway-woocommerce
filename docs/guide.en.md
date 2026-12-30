@@ -2,7 +2,7 @@
 
 [Español](guia.es.md) · **English** · [Português](guia.pt-BR.md)
 
-Documented version: 0.1.0. Last updated: December 30, 2026.
+Documented version: 0.1.1. Last updated: December 30, 2026.
 
 ## 1. Summary
 
@@ -138,7 +138,7 @@ If a custom field for the buyer's document is configured in ClearSale, it takes 
 - The current order total is charged. Payway can reject an amount outside the range configured for the merchant.
 - If it cannot be charged, the order goes back to "On hold" and the reason is saved in the notes.
 - Cancelling an order that was already charged does **not** return the money: use **Refund**.
-- If Payway does not confirm a refund, check the payment in its panel before repeating it.
+- If Payway does not confirm a refund, check the payment in its panel before repeating it. When you repeat it, the plugin compares the balance with Payway: if it was already done, it only records it; if the amounts do not match, it refunds nothing.
 
 ## 8. Security and privacy
 
@@ -173,7 +173,7 @@ If you use a CSP, allow in `connect-src`: `https://ventasonline.payway.com.ar` a
 | Sending those orders to the real ClearSale sandbox | Accepted with all the data in the table above |
 | No request from the browser to the store contains the number or the code | Checked on all three pages |
 | Rejections, lost responses, double click and interruptions, with simulated responses | Correct |
-| WordPress 7.2 with WooCommerce 11.4 (with and without HPOS) and WordPress 6.5 with WooCommerce 8.2 | Correct, with PHP 8.3 |
+| WordPress 7.2 with WooCommerce 11.4 (with and without HPOS) and WordPress 6.5 with WooCommerce 8.2 (the latter with version 0.1.0) | Correct, with PHP 8.3 |
 
 Two clarifications about those purchases:
 
