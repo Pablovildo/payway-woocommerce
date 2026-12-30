@@ -57,11 +57,54 @@ final class ClearSale {
 			return;
 		}
 		$group = \CSFW\Status::group( $code );
+		if ( Payments::is_pending( $order ) ) {
+			// Se analizó a mano sin un pago confirmado: aprobarlo no lo da por pagado.
+			if ( \CSFW\Status::APPROVED === $group && $order->is_paid() && self::moved_from_hold( $order ) ) {
+				$order->update_status( 'on-hold', __( 'Payway: el pedido vuelve a "En espera" porque el pago todavía no se confirmó.', 'payway-woocommerce' ) );
+			}
+			return;
+		}
 		if ( \CSFW\Status::APPROVED === $group ) {
 			Payments::capture( $order->get_id() );
 		} elseif ( \CSFW\Status::REJECTED === $group ) {
 			Payments::void( $order->get_id() );
 		}
+	}
+
+	/** Cambia un pedido sin iniciar el análisis: todavía no hay un pago para analizar. */
+	public static function without_analysis( callable $change ) {
+		$listener = array( 'CSFW\Analysis', 'on_status' );
+		$priority = has_action( 'woocommerce_order_status_changed', $listener );
+		if ( false !== $priority ) {
+			remove_action( 'woocommerce_order_status_changed', $listener, $priority );
+		}
+		try {
+			$change();
+		} finally {
+			if ( false !== $priority ) {
+				add_action( 'woocommerce_order_status_changed', $listener, $priority, 3 );
+			}
+		}
+	}
+
+	/** Se confirmó un pago que estaba en duda: ahora sí hay algo para analizar, o una decisión para aplicar. */
+	public static function on_confirmed( $order_id, $was_waiting ) {
+		if ( ! self::is_active() ) {
+			return;
+		}
+		$order = wc_get_order( $order_id );
+		if ( $was_waiting ) {
+			\CSFW\Analysis::on_status( $order_id, 'pending', $order->get_status() );
+		} elseif ( self::moved_from_hold( $order ) && ! $order->has_status( 'on-hold' ) && \CSFW\Analysis::DONE === $order->get_meta( \CSFW\Analysis::META_STATE ) ) {
+			self::on_decision( $order, $order->get_meta( \CSFW\Analysis::META_CODE ) );
+		}
+	}
+
+	/** El pedido estaba "En espera" y el estado actual lo puso ClearSale, no una persona. */
+	public static function moved_from_hold( \WC_Order $order ) {
+		return class_exists( '\CSFW\Analysis' )
+			&& 'on-hold' === $order->get_meta( \CSFW\Analysis::META_PREVIOUS )
+			&& $order->get_status() === $order->get_meta( \CSFW\Analysis::META_MANAGED );
 	}
 
 	/** Avisos para la pantalla de ajustes. */

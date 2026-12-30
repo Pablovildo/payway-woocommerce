@@ -42,6 +42,26 @@ final class Plugin {
 			}
 		);
 
+		// WooCommerce muestra todos los ajustes de una pasarela en su API: las claves privadas no deben salir.
+		add_filter(
+			'woocommerce_rest_prepare_payment_gateway',
+			static function ( $response, $gateway ) {
+				if ( Gateway::ID !== $gateway->id ) {
+					return $response;
+				}
+				$data = $response->get_data();
+				foreach ( array( Options::TEST, Options::LIVE ) as $mode ) {
+					if ( isset( $data['settings'][ 'private_key_' . $mode ] ) ) {
+						$data['settings'][ 'private_key_' . $mode ]['value'] = '';
+					}
+				}
+				$response->set_data( $data );
+				return $response;
+			},
+			10,
+			2
+		);
+
 		Payments::init();
 		CardData::init();
 		ClearSale::init();

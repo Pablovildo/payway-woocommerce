@@ -2,7 +2,7 @@
 
 [Español](guia.es.md) · **English** · [Português](guia.pt-BR.md)
 
-Documented version: 0.1.1. Last updated: December 30, 2026.
+Documented version: 0.1.2. Last updated: December 30, 2026.
 
 ## 1. Summary
 
@@ -36,6 +36,8 @@ Payway configures each merchant in one of these modes. The plugin recognizes it 
 - If the result is unknown, the order stays "On hold" and is checked after 2, 5, 15 and 60 minutes, and after 3, 12 and 24 hours. The customer sees that the payment is being confirmed.
 - If Payway does not know the payment after three checks, the order changes to "Failed" and the customer can try again.
 - A double click does not create two charges.
+- While the payment is unconfirmed, the order is not sent to ClearSale. A ClearSale approval does not mark an order without a payment as paid.
+- If the scheduled task is interrupted or the plugin was inactive, a daily review resumes the checks.
 
 ## 3. Requirements
 
@@ -68,7 +70,7 @@ The settings screen is in Spanish. The translation is in parentheses.
 | Activar (Enable) | Shows the gateway in the store |
 | Título y Descripción (Title and Description) | Texts the customer sees |
 | Ambiente (Environment) | Test or production. A payment is always refunded in the environment where it was charged |
-| Claves (Keys) | Public and private keys for each environment. The private key is never shown after it is saved |
+| Claves (Keys) | Public and private keys for each environment. The private key is never shown after it is saved, not even in the WooCommerce API |
 | Nombre en el resumen (Statement name) | Up to 25 characters, for the card statement |
 | Tarjetas y cuotas (Cards and installments) | Plans for each card |
 | ClearSale | In two steps, charges on approval and voids on rejection. The screen warns if something is not configured |
@@ -138,6 +140,7 @@ If a custom field for the buyer's document is configured in ClearSale, it takes 
 - The current order total is charged. Payway can reject an amount outside the range configured for the merchant.
 - If it cannot be charged, the order goes back to "On hold" and the reason is saved in the notes.
 - Cancelling an order that was already charged does **not** return the money: use **Refund**.
+- If Payway rejects a refund or a void, it is not recorded as done and the reason is shown. When you cancel an authorized order, check the note: if the void failed, the order is cancelled but the authorization is still active. Use the void action or the Payway panel.
 - If Payway does not confirm a refund, check the payment in its panel before repeating it. When you repeat it, the plugin compares the balance with Payway: if it was already done, it only records it; if the amounts do not match, it refunds nothing.
 
 ## 8. Security and privacy

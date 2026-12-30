@@ -54,9 +54,20 @@ final class Api {
 		return $this->request( 'PUT', '/payments/' . rawurlencode( $id ), array( 'amount' => $cents ) );
 	}
 
-	/** Sin importe, anula o devuelve todo. */
+	/**
+	 * Sin importe, anula o devuelve todo.
+	 *
+	 * @throws ApiException Si Payway no la aprueba: también responde con un detalle cuando la rechaza.
+	 */
 	public function refund( $id, $cents = null ) {
-		return $this->request( 'POST', '/payments/' . rawurlencode( $id ) . '/refunds', null === $cents ? array() : array( 'amount' => $cents ) );
+		$result = $this->request( 'POST', '/payments/' . rawurlencode( $id ) . '/refunds', null === $cents ? array() : array( 'amount' => $cents ) );
+		$status = $result['status'] ?? '';
+		if ( 'approved' === $status ) {
+			return $result;
+		}
+		$text = is_string( $status ) ? sanitize_text_field( $status ) : '';
+		/* translators: 1: estado. 2: motivo. */
+		throw new ApiException( trim( sprintf( __( 'Payway no aprobó la operación (%1$s). %2$s', 'payway-woocommerce' ), $text, Messages::detail( $result ) ) ), 'rejected' === $status ? 402 : 0, $result );
 	}
 
 	/** Comprueba las dos claves. @throws ApiException Si alguna no sirve. */

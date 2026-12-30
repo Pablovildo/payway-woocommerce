@@ -28,6 +28,10 @@ final class Payments {
 	const REJECTED   = 'rejected';
 	const PENDING    = 'pending';
 
+	/** Estados de Payway para un pago cobrado y para uno anulado o devuelto por completo. */
+	const PAID     = array( 'approved', 'accredited' );
+	const RETURNED = array( 'annulled', 'refunded' );
+
 	const HOOK_RECONCILE = 'pwfw_reconcile';
 
 	/** Esperas entre consultas de un intento sin resultado, en minutos. */
@@ -41,8 +45,12 @@ final class Payments {
 
 	const LOCK_SECONDS = 120;
 
+	/** @var array|null Pago recién confirmado: ID del pedido y si estaba en espera. */
+	private static $confirmed = null;
+
 	public static function init() {
 		add_action( self::HOOK_RECONCILE, array( __CLASS__, 'reconcile' ) );
+		add_action( 'pwfw_daily', array( __CLASS__, 'recover' ) );
 		add_action( 'woocommerce_order_status_changed', array( __CLASS__, 'on_status' ), 10, 3 );
 	}
 
@@ -122,11 +130,15 @@ final class Payments {
 			$payment = self::look_up( $api, $pending['reference'] );
 			if ( null === $payment ) {
 				self::wait( $order );
+				self::schedule( $order_id, 0 );
 				return self::PENDING;
 			}
 		}
 
 		$state = self::apply( $order, $payment );
+		if ( self::PENDING === $state ) {
+			self::schedule( $order_id, 0 );
+		}
 		if ( self::REJECTED === $state ) {
 			throw new \Exception( esc_html( Messages::for_rejection( $payment ) ) );
 		}
@@ -140,7 +152,16 @@ final class Payments {
 	 * @throws \Exception Si todavía no se conoce el resultado.
 	 */
 	private static function settle_previous( \WC_Order $order ) {
-		$state = self::state( $order );
+		$state   = self::state( $order );
+		$payment = self::details( $order );
+		if ( self::CAPTURED === $state && ! $order->is_paid() ) {
+			if ( $payment['refunded'] >= $payment['cents'] ) {
+				throw new \Exception( esc_html__( 'El pago de este pedido ya fue devuelto. Haz un pedido nuevo.', 'payway-woocommerce' ) );
+			}
+			if ( self::is_unfinished( $order ) ) {
+				self::finish( $order ); // El proceso anterior se cortó después de cobrar.
+			}
+		}
 		if ( $order->is_paid() || in_array( $state, array( self::AUTHORIZED, self::CAPTURED ), true ) ) {
 			return '' !== $state ? $state : self::CAPTURED;
 		}
@@ -225,6 +246,7 @@ final class Payments {
 		$status  = (string) ( $payment['status'] ?? '' );
 		$states  = array(
 			'approved'     => self::CAPTURED,
+			'accredited'   => self::CAPTURED, // Aprobado y ya liquidado al comercio.
 			'pre_approved' => self::AUTHORIZED,
 			'rejected'     => self::REJECTED,
 			'annulled'     => self::REJECTED,
@@ -243,18 +265,25 @@ final class Payments {
 
 		$order_id = $order->get_id();
 		$id       = (string) $payment['id'];
-		as_unschedule_all_actions( self::HOOK_RECONCILE, array( $order_id ), 'pwfw' );
-		// Sin transacción, alguien lo marcó como pagado a mano: este es su cobro.
-		if ( $order->is_paid() && '' !== $order->get_transaction_id() ) {
+		$is_other = Gateway::ID !== $order->get_payment_method();
+		// Sin transacción y con este medio, alguien lo marcó como pagado a mano: este es su cobro.
+		if ( $order->is_paid() && ( $is_other || '' !== $order->get_transaction_id() ) ) {
 			$order->delete_meta_data( self::META_PENDING );
 			$order->save_meta_data();
+			as_unschedule_all_actions( self::HOOK_RECONCILE, array( $order_id ), 'pwfw' );
 			/* translators: %s: ID del pago. */
 			$order->add_order_note( sprintf( __( 'Payway: ATENCIÓN, el pago %s también se aprobó, pero el pedido ya estaba pagado por otro medio. Devuélvelo desde el panel de Payway.', 'payway-woocommerce' ), $id ) );
 			return $state;
 		}
 
-		$verified = CardData::verify( $order, new Api( $pending['mode'] ?? null ), $id );
-		$details  = $payment['status_details'] ?? array();
+		if ( $is_other ) {
+			// El cliente eligió otro medio, pero pagó con este: así se puede capturar y devolver.
+			$order->set_payment_method( Gateway::ID );
+			$order->set_payment_method_title( 'Payway' );
+		}
+		$was_waiting = $order->has_status( 'on-hold' );
+		$verified    = CardData::verify( $order, new Api( $pending['mode'] ?? null ), $id );
+		$details     = $payment['status_details'] ?? array();
 		$order->update_meta_data(
 			self::META,
 			array(
@@ -283,7 +312,17 @@ final class Payments {
 		if ( self::cents( $order->get_total() ) !== (int) $payment['amount'] ) {
 			$order->add_order_note( __( 'Payway: el importe cobrado no coincide con el total actual del pedido. Revísalo.', 'payway-woocommerce' ) );
 		}
-		if ( self::AUTHORIZED === $state ) {
+		self::finish( $order );
+		self::$confirmed = array( $order_id, $was_waiting );
+		// Hasta aquí, si el proceso se corta, esta tarea completa el pedido.
+		as_unschedule_all_actions( self::HOOK_RECONCILE, array( $order_id ), 'pwfw' );
+		return $state;
+	}
+
+	/** Pasa el pedido al estado que corresponde a un pago ya anotado. */
+	private static function finish( \WC_Order $order ) {
+		$id = self::details( $order )['id'];
+		if ( self::AUTHORIZED === self::state( $order ) ) {
 			$order->update_status(
 				'on-hold',
 				sprintf(
@@ -298,7 +337,6 @@ final class Payments {
 			$order->add_order_note( sprintf( __( 'Payway: pago %s aprobado.', 'payway-woocommerce' ), $id ) );
 			$order->payment_complete( $id );
 		}
-		return $state;
 	}
 
 	/** Último día para capturar una autorización. */
@@ -308,19 +346,22 @@ final class Payments {
 
 	/** Deja el pedido en espera hasta conocer el resultado. */
 	private static function wait( \WC_Order $order, $status = '' ) {
-		self::schedule( $order->get_id(), 0 );
 		if ( $order->has_status( array( 'pending', 'failed' ) ) ) {
 			$note = '' === $status
 				? __( 'Payway: no llegó la respuesta del pago. Se consultará automáticamente. No lo cobres de nuevo.', 'payway-woocommerce' )
 				/* translators: %s: estado informado por Payway. */
 				: sprintf( __( 'Payway: el pago quedó en estado "%s". Se consultará automáticamente.', 'payway-woocommerce' ), $status );
-			$order->update_status( 'on-hold', $note );
+			ClearSale::without_analysis(
+				static function () use ( $order, $note ) {
+					$order->update_status( 'on-hold', $note );
+				}
+			);
 		}
 	}
 
 	private static function fail( \WC_Order $order, $message ) {
 		self::clear( $order );
-		if ( ! $order->has_status( array( 'pending', 'on-hold' ) ) ) {
+		if ( ! $order->has_status( array( 'pending', 'on-hold' ) ) && ! ClearSale::moved_from_hold( $order ) ) {
 			$order->add_order_note( 'Payway: ' . $message );
 			return;
 		}
@@ -377,16 +418,30 @@ final class Payments {
 
 	/** Averigua qué pasó con un intento sin resultado. */
 	public static function reconcile( $order_id ) {
-		$order = self::reload( $order_id );
-		if ( ! $order || ! self::is_pending( $order ) ) {
-			return;
-		}
-		$attempt = (int) $order->get_meta( '_pwfw_tries' );
 		if ( ! self::lock( $order_id ) ) {
-			self::schedule( $order_id, $attempt );
+			$order = self::reload( $order_id );
+			if ( $order && self::is_pending( $order ) ) {
+				self::schedule( $order_id, (int) $order->get_meta( '_pwfw_tries' ) );
+			}
 			return;
 		}
 		try {
+			$order = self::reload( $order_id );
+			if ( ! $order ) {
+				return;
+			}
+			if ( ! self::is_pending( $order ) ) {
+				if ( self::is_unfinished( $order ) ) {
+					self::finish( $order );
+				}
+				return;
+			}
+			$attempt = (int) $order->get_meta( '_pwfw_tries' );
+			$is_last = ! isset( self::RETRY_MINUTES[ $attempt + 1 ] );
+			if ( ! $is_last ) {
+				self::schedule( $order_id, $attempt + 1 ); // Antes de consultar: si el proceso se corta, sigue.
+				$order = self::reload( $order_id );
+			}
 			$pending = $order->get_meta( self::META_PENDING );
 			$payment = null;
 			$known   = true;
@@ -403,13 +458,42 @@ final class Payments {
 				self::fail( $order, __( 'el pago no existe en Payway: no se cobró. El cliente puede volver a intentar.', 'payway-woocommerce' ) );
 				return;
 			}
-			if ( isset( self::RETRY_MINUTES[ $attempt + 1 ] ) ) {
-				self::schedule( $order_id, $attempt + 1 );
-			} else {
+			if ( $is_last ) {
+				as_unschedule_all_actions( self::HOOK_RECONCILE, array( $order_id ), 'pwfw' );
+				$order->update_meta_data( '_pwfw_tries', count( self::RETRY_MINUTES ) );
+				$order->save_meta_data();
 				$order->add_order_note( __( 'Payway: no se pudo confirmar el pago. Búscalo en el panel de Payway y usa la acción "Payway: consultar el pago".', 'payway-woocommerce' ) );
 			}
 		} finally {
 			self::unlock( $order_id );
+		}
+	}
+
+	/** El pago se anotó, pero el proceso se cortó antes de cambiar el estado del pedido. */
+	private static function is_unfinished( \WC_Order $order ) {
+		$payment = self::details( $order );
+		$state   = $payment['state'] ?? '';
+		return ( self::CAPTURED === $state && ! $payment['refunded'] && $order->has_status( array( 'pending', 'failed', 'on-hold' ) ) )
+			|| ( self::AUTHORIZED === $state && $order->has_status( array( 'pending', 'failed' ) ) );
+	}
+
+	/** Programa la consulta que le falta a un pago sin confirmar: por ejemplo, tras desactivar el plugin. */
+	public static function recover() {
+		$orders = wc_get_orders(
+			array(
+				'limit'        => 200,
+				'orderby'      => 'ID',
+				'type'         => 'shop_order',
+				'status'       => array_keys( wc_get_order_statuses() ),
+				'meta_key'     => self::META_PENDING, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'meta_compare' => 'EXISTS',
+			)
+		);
+		foreach ( $orders as $order ) {
+			$attempt = (int) $order->get_meta( '_pwfw_tries' );
+			if ( isset( self::RETRY_MINUTES[ $attempt ] ) && ! as_has_scheduled_action( self::HOOK_RECONCILE, array( $order->get_id() ), 'pwfw' ) ) {
+				self::schedule( $order->get_id(), $attempt, 0 );
+			}
 		}
 	}
 
@@ -441,12 +525,13 @@ final class Payments {
 				try {
 					$result = $api->capture( $payment['id'], $cents );
 				} catch ( ApiException $e ) {
-					$result = $e->is_uncertain() ? $api->get( $payment['id'] ) : null;
-					if ( ! $result ) {
+					// Un intento anterior pudo cobrar sin que la tienda lo guardara.
+					$result = self::current( $api, $payment['id'] );
+					if ( ! in_array( $result['status'] ?? '', self::PAID, true ) || (int) ( $result['amount'] ?? 0 ) !== $cents ) {
 						throw $e;
 					}
 				}
-				if ( 'approved' !== ( $result['status'] ?? '' ) ) {
+				if ( ! in_array( $result['status'] ?? '', self::PAID, true ) ) {
 					throw new ApiException( Messages::detail( $result ) );
 				}
 				$payment['cents'] = (int) $result['amount'];
@@ -471,7 +556,7 @@ final class Payments {
 				try {
 					$api->refund( $payment['id'] );
 				} catch ( ApiException $e ) {
-					if ( ! $e->is_uncertain() || 'annulled' !== ( $api->get( $payment['id'] )['status'] ?? '' ) ) {
+					if ( ! in_array( self::current( $api, $payment['id'] )['status'] ?? '', self::RETURNED, true ) ) {
 						throw $e;
 					}
 				}
@@ -517,14 +602,19 @@ final class Payments {
 		}
 	}
 
+	/** Estado actual en Payway, o vacío si no responde. */
+	private static function current( Api $api, $id ) {
+		try {
+			return $api->get( $id );
+		} catch ( ApiException $e ) {
+			return array();
+		}
+	}
+
 	/** Centavos que quedan sin devolver en Payway, o null si no se sabe. */
 	private static function remaining( Api $api, $id ) {
-		try {
-			$current = $api->get( $id );
-		} catch ( ApiException $e ) {
-			return null;
-		}
-		if ( in_array( $current['status'] ?? '', array( 'annulled', 'refunded' ), true ) ) {
+		$current = self::current( $api, $id );
+		if ( in_array( $current['status'] ?? '', self::RETURNED, true ) ) {
 			return 0; // Tras una devolución total, Payway deja el importe original.
 		}
 		return isset( $current['amount'] ) ? (int) $current['amount'] : null;
@@ -617,5 +707,11 @@ final class Payments {
 	private static function unlock( $order_id ) {
 		global $wpdb;
 		$wpdb->delete( $wpdb->options, array( 'option_name' => 'pwfw_lock_' . (int) $order_id ) ); // phpcs:ignore WordPress.DB
+		if ( self::$confirmed ) {
+			// Fuera del bloqueo: la decisión de ClearSale puede cobrar o anular, y toma el suyo.
+			$confirmed       = self::$confirmed;
+			self::$confirmed = null;
+			ClearSale::on_confirmed( ...$confirmed );
+		}
 	}
 }

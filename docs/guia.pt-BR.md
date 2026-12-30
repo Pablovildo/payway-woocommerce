@@ -2,7 +2,7 @@
 
 [Español](guia.es.md) · [English](guide.en.md) · **Português**
 
-Versão documentada: 0.1.1. Última atualização: 30 de dezembro de 2026.
+Versão documentada: 0.1.2. Última atualização: 30 de dezembro de 2026.
 
 ## 1. Resumo
 
@@ -36,6 +36,8 @@ A Payway configura cada loja em uma destas modalidades. O plugin a reconhece pel
 - Se não se sabe o que aconteceu, o pedido fica "Aguardando" e é consultado após 2, 5, 15 e 60 minutos, e após 3, 12 e 24 horas. O cliente vê que o pagamento está sendo confirmado.
 - Se depois de três consultas a Payway não conhece o pagamento, o pedido passa a "Malsucedido" e o cliente pode tentar de novo.
 - Um clique duplo não gera duas cobranças.
+- Enquanto o pagamento não está confirmado, o pedido não é enviado à ClearSale. Uma aprovação da ClearSale não dá como pago um pedido sem pagamento.
+- Se a tarefa agendada for interrompida ou o plugin tiver ficado desativado, uma revisão diária retoma as consultas.
 
 ## 3. Requisitos
 
@@ -68,7 +70,7 @@ A tela de configurações está em espanhol. A tradução está entre parêntese
 | Activar (Ativar) | Mostra o gateway na loja |
 | Título y Descripción (Título e Descrição) | Textos que o cliente vê |
 | Ambiente | Testes ou produção. Um pagamento é sempre devolvido no ambiente em que foi cobrado |
-| Claves (Chaves) | Públicas e privadas de cada ambiente. A privada nunca é mostrada depois de salva |
+| Claves (Chaves) | Públicas e privadas de cada ambiente. A privada nunca é mostrada depois de salva, nem na API do WooCommerce |
 | Nombre en el resumen (Nome na fatura) | Até 25 caracteres, para a fatura do cartão |
 | Tarjetas y cuotas (Cartões e parcelas) | Planos de cada cartão |
 | ClearSale | Em duas etapas, cobra ao aprovar e anula ao reprovar. A tela avisa se falta configurar algo |
@@ -138,6 +140,7 @@ Se na ClearSale foi configurado um campo próprio para o documento do comprador,
 - Cobra-se o total atual do pedido. A Payway pode recusar um valor fora da faixa configurada para a loja.
 - Se não for possível cobrar, o pedido volta a "Aguardando" e o motivo fica nas notas.
 - Cancelar um pedido já cobrado **não** devolve o dinheiro: use **Reembolso**.
+- Se a Payway recusar uma devolução ou uma anulação, ela não é registrada como feita e o motivo fica visível. Ao cancelar um pedido autorizado, veja a nota: se a anulação falhou, o pedido fica cancelado, mas a autorização continua ativa. Use a ação de anular ou o painel da Payway.
 - Se a Payway não confirmar uma devolução, verifique o pagamento no painel dela antes de repeti-la. Ao repetir, o plugin compara o saldo com a Payway: se já estava feita, apenas a registra; se os valores não coincidem, não devolve nada.
 
 ## 8. Segurança e privacidade
