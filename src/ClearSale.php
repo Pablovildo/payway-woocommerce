@@ -64,27 +64,70 @@ final class ClearSale {
 			}
 			return;
 		}
-		if ( \CSFW\Status::APPROVED === $group ) {
+		if ( Payments::AUTHORIZED !== ( Payments::details( $order )['state'] ?? '' ) || ! in_array( $group, array( \CSFW\Status::APPROVED, \CSFW\Status::REJECTED ), true ) ) {
+			return;
+		}
+		$due = Payments::due( $order );
+		if ( Payments::CAPTURED === $due ) {
 			Payments::capture( $order->get_id() );
-		} elseif ( \CSFW\Status::REJECTED === $group ) {
+		} elseif ( Payments::VOIDED === $due ) {
 			Payments::void( $order->get_id() );
+		} else {
+			$order->add_order_note( __( 'Payway: la autorización no se cobró ni se anuló, porque alguien cambió el estado del pedido durante el análisis. Pásalo a "Procesando" para cobrar o cancélalo para anular.', 'payway-woocommerce' ) );
+		}
+	}
+
+	/** Lo que una decisión ya aplicada pide hacer con una autorización: cobrar, anular o nada. */
+	public static function due( \WC_Order $order ) {
+		if ( ! class_exists( '\CSFW\Options' ) || \CSFW\Options::is_passive() || ! Options::is_on( 'clearsale_capture', 'yes' ) || ! self::moved_from_hold( $order )
+			|| \CSFW\Analysis::DONE !== $order->get_meta( \CSFW\Analysis::META_STATE ) ) {
+			return '';
+		}
+		$group = \CSFW\Status::group( $order->get_meta( \CSFW\Analysis::META_CODE ) );
+		if ( \CSFW\Status::REJECTED === $group ) {
+			return Payments::VOIDED;
+		}
+		return \CSFW\Status::APPROVED === $group ? Payments::CAPTURED : '';
+	}
+
+	/** El pedido aprobado vuelve a "En espera" porque no se pudo cobrar: la aprobación sigue valiendo. */
+	public static function keep_decision( \WC_Order $order ) {
+		if ( Payments::CAPTURED === self::due( $order ) ) {
+			$order->update_meta_data( \CSFW\Analysis::META_MANAGED, 'on-hold' );
+			$order->save_meta_data();
 		}
 	}
 
 	/** Cambia un pedido sin iniciar el análisis: todavía no hay un pago para analizar. */
 	public static function without_analysis( callable $change ) {
-		$listener = array( 'CSFW\Analysis', 'on_status' );
-		$priority = has_action( 'woocommerce_order_status_changed', $listener );
-		if ( false !== $priority ) {
-			remove_action( 'woocommerce_order_status_changed', $listener, $priority );
+		$listeners = array(
+			array( 'woocommerce_order_status_changed', array( 'CSFW\Analysis', 'on_status' ), 3 ),
+			array( 'woocommerce_before_order_object_save', array( 'CSFW\Analysis', 'ensure_task' ), 1 ),
+		);
+		$removed   = array();
+		foreach ( $listeners as list( $hook, $listener, $count ) ) {
+			$priority = has_action( $hook, $listener );
+			if ( false !== $priority ) {
+				remove_action( $hook, $listener, $priority );
+				$removed[] = array( $hook, $listener, $priority, $count );
+			}
 		}
 		try {
 			$change();
 		} finally {
-			if ( false !== $priority ) {
-				add_action( 'woocommerce_order_status_changed', $listener, $priority, 3 );
+			foreach ( $removed as $action ) {
+				add_action( ...$action );
 			}
 		}
+	}
+
+	/** ClearSale ya analiza el pago actual, o no hay quien lo analice. */
+	public static function has_analysis( \WC_Order $order ) {
+		if ( ! self::is_active() ) {
+			return true;
+		}
+		return '' !== (string) $order->get_meta( \CSFW\Analysis::META_STATE )
+			&& ( ! $order->meta_exists( \CSFW\Analysis::META_TRANSACTION ) || $order->get_transaction_id() === $order->get_meta( \CSFW\Analysis::META_TRANSACTION ) );
 	}
 
 	/** Se confirmó un pago que estaba en duda: ahora sí hay algo para analizar, o una decisión para aplicar. */

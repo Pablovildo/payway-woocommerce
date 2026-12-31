@@ -2,7 +2,7 @@
 
 **Español** · [English](guide.en.md) · [Português](guia.pt-BR.md)
 
-Versión documentada: 0.1.2. Última actualización: 30 de diciembre de 2026.
+Versión documentada: 0.1.3. Última actualización: 31 de diciembre de 2026.
 
 ## 1. Resumen
 
@@ -33,19 +33,21 @@ Payway configura cada comercio en una de estas modalidades. El plugin la reconoc
 ### Protección contra cobros dobles
 
 - Cada intento lleva una referencia única. Si la respuesta de Payway se pierde, el plugin busca el pago por esa referencia en lugar de cobrar otra vez.
-- Si no se sabe qué pasó, el pedido queda "En espera" y se consulta a los 2, 5, 15 y 60 minutos, y a las 3, 12 y 24 horas. El cliente ve que su pago se está confirmando.
+- Si no se sabe qué pasó, el pedido queda "En espera" y se consulta solo durante unas 40 horas: a los 2 minutos la primera vez, y cada vez con más espera. El cliente ve que su pago se está confirmando.
 - Si después de tres consultas Payway no conoce el pago, el pedido pasa a "Fallido" y el cliente puede reintentar.
 - Un doble clic no genera dos cobros.
+- Si el pedido se cancela mientras el pago está en duda y después aparece una autorización, se anula. Si aparece un cobro, el pedido vuelve a "Procesando" con una nota de **ATENCIÓN**: hay que prepararlo o devolver el dinero.
+- Si el cliente paga a la vez con otro medio, el pedido conserva ese otro pago. Una autorización de Payway se anula sola; un cobro se avisa con una nota de **ATENCIÓN** para devolverlo desde el panel de Payway.
 - Mientras el pago no está confirmado, el pedido no se envía a ClearSale. Una aprobación de ClearSale no da por pagado un pedido sin pago.
-- Si la tarea programada se corta o el plugin estuvo desactivado, una revisión diaria retoma las consultas.
+- Si la tarea programada se corta o el plugin estuvo desactivado, una revisión diaria retoma las consultas, y también los cobros y anulaciones pendientes.
 
 ## 3. Requisitos
 
 - WordPress 6.5, WooCommerce 8.2 y PHP 7.4, o versiones posteriores.
 - Tienda en pesos argentinos (ARS) y HTTPS en producción.
 - Clave pública y clave privada de Payway para cada ambiente. Las entrega soporte@payway.com.ar.
-- WP-Cron en funcionamiento, para confirmar pagos sin respuesta.
-- Para el análisis de fraude, Antifraude ClearSale para WooCommerce 0.7.0 o posterior.
+- WP-Cron en funcionamiento, para confirmar pagos sin respuesta y repetir cobros o anulaciones que fallaron.
+- Para el análisis de fraude, Antifraude ClearSale para WooCommerce 0.7.2 o posterior. Actualiza los dos plugins juntos.
 
 Funciona con la página de pago clásica, la de bloques y la página "Pagar pedido", y con HPOS.
 
@@ -96,6 +98,7 @@ Cada plan se escribe `cuotas=código:coeficiente`. El código y el coeficiente s
 | Vacío | La tarjeta no se ofrece |
 
 - El recargo se agrega al pedido como "Costo de financiación", sin impuestos. Consulta con tu contador si corresponde sumarlos.
+- Si el cliente cambia a otro medio de pago, el recargo se quita del pedido.
 - Payway y ClearSale reciben el mismo total que muestra el pedido.
 - Las tarjetas de débito y prepagas solo admiten 1 cuota.
 - El comercio es responsable de informar el costo financiero total que exige la normativa argentina. El plugin muestra cuota y total, no el CFT.
@@ -136,9 +139,12 @@ Si en ClearSale se configuró un campo propio para el documento del comprador, e
 | Averiguar un pago sin confirmar | Acción "Payway: consultar el pago" |
 
 - Se cobra el total actual del pedido. Payway puede rechazar un importe fuera del rango configurado para el comercio.
-- Si no se puede cobrar, el pedido vuelve a "En espera" y el motivo queda en las notas.
+- Si no se puede cobrar, el pedido vuelve a "En espera" y el motivo queda en las notas. Cuando el cobro o la anulación hacen falta por el estado del pedido o por la decisión de ClearSale, se reintentan solos durante unas 40 horas. Si tampoco se logra, una nota de **ATENCIÓN** pide revisarlo en el panel de Payway.
 - Cancelar un pedido ya cobrado **no** devuelve el dinero: usa **Reembolsar**.
-- Si Payway rechaza una devolución o una anulación, no se registra como hecha y el motivo queda a la vista. Al cancelar un pedido autorizado, mira la nota: si la anulación falló, el pedido queda cancelado pero la autorización sigue activa. Usa la acción de anular o el panel de Payway.
+- Una decisión de ClearSale no cobra un pedido que ya se canceló, falló o se reembolsó. Si alguien cambió el estado antes, una nota avisa que la autorización sigue sin cobrar ni anular.
+- Si el pedido se cancela mientras Payway está cobrando la autorización, el cobro puede quedar hecho. El pedido pasa a "Procesando" con una nota de **ATENCIÓN**: prepáralo o devuelve el dinero.
+- Si vuelves a activar "cobrar al aprobar" después de tenerlo apagado, la revisión diaria cobra las autorizaciones vigentes que ClearSale aprobó mientras tanto.
+- Si Payway rechaza una devolución o una anulación, no se registra como hecha y el motivo queda a la vista. Al cancelar un pedido autorizado, mira la nota: si la anulación falló, la autorización sigue activa hasta que un reintento la anule. También puedes usar la acción de anular o el panel de Payway.
 - Si Payway no confirma una devolución, revisa el pago en su panel antes de repetirla. Al repetirla, el plugin compara el saldo con Payway: si ya estaba hecha, solo la registra; si los importes no coinciden, no devuelve nada.
 
 ## 8. Seguridad y privacidad
@@ -148,6 +154,7 @@ Si en ClearSale se configuró un campo propio para el documento del comprador, e
 - Titular, DNI y vencimiento se guardan solo si ClearSale analiza la pasarela. Se borran cuando ClearSale recibe el pedido, o si el pago falla, se cancela o se devuelve; si el pedido queda abandonado, a los siete días. También al desinstalar.
 - En el pedido quedan BIN, últimos 4 dígitos, marca, cuotas, cupón e IDs, como historial.
 - Los registros (**WooCommerce > Estado > Registros**, origen `payway`) no contienen datos personales, de tarjeta ni claves.
+- La API REST de WooCommerce y sus webhooks no incluyen titular, DNI ni vencimiento. Guardar los ajustes por la API sin clave privada conserva la que ya estaba.
 - El formulario está en la página de la tienda, así que el comercio sigue teniendo obligaciones PCI DSS. Confirma con Payway qué cuestionario corresponde.
 - Menciona a Payway y a ClearSale en la política de privacidad.
 
@@ -205,9 +212,9 @@ Los datos se leen del pedido con las funciones de WooCommerce (`$order->get_meta
 
 | Metadato | Contenido |
 |---|---|
-| `_pwfw_payment` | `id`, `state` (`captured`, `authorized` o `voided`), `mode`, `reference`, `cents`, `refunded`, `method_id`, `brand`, `bin`, `last4`, `installments`, `ticket`, `authorization`, `time` |
+| `_pwfw_payment` | `id`, `state` (`captured`, `authorized` o `voided`), `mode`, `reference`, `cents`, `refunded`, `returned`, `method_id`, `brand`, `bin`, `last4`, `installments`, `rate`, `ticket`, `authorization`, `time` |
 | `_pwfw_card` | `holder`, `document`, `expiry` (MM/AAAA). Temporal |
-| `_pwfw_pending` | Intento sin confirmar |
+| `_pwfw_pending` | Intento abierto. Se borra cuando el pedido termina de cambiar de estado |
 
 | Filtro | Uso |
 |---|---|

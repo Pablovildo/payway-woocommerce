@@ -27,6 +27,25 @@ final class CardData {
 		}
 		add_action( 'woocommerce_privacy_before_remove_order_personal_data', array( __CLASS__, 'forget' ) );
 		add_action( 'pwfw_daily', array( __CLASS__, 'forget_old' ) );
+		// La API de WooCommerce y sus avisos a otros sistemas muestran todos los metadatos del pedido.
+		add_filter( 'woocommerce_rest_prepare_shop_order_object', array( __CLASS__, 'hide' ) );
+	}
+
+	/** Quita los datos del titular de las respuestas de la API. */
+	public static function hide( $response ) {
+		$data = $response->get_data();
+		if ( ! empty( $data['meta_data'] ) ) {
+			$data['meta_data'] = array_values(
+				array_filter(
+					$data['meta_data'],
+					static function ( $meta ) {
+						return self::META !== ( is_object( $meta ) ? $meta->key : ( $meta['key'] ?? '' ) );
+					}
+				)
+			);
+			$response->set_data( $data );
+		}
+		return $response;
 	}
 
 	private static function is_needed( \WC_Order $order ) {
@@ -101,7 +120,7 @@ final class CardData {
 			array(
 				'limit'        => 200,
 				'type'         => 'shop_order',
-				'status'       => array_keys( wc_get_order_statuses() ),
+				'status'       => array_merge( array_keys( wc_get_order_statuses() ), array( 'trash' ) ),
 				'date_created' => '<' . ( time() - self::MAX_DAYS * DAY_IN_SECONDS ),
 				'meta_key'     => self::META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
 				'meta_compare' => 'EXISTS',

@@ -23,7 +23,7 @@ final class Api {
 	private $mode;
 
 	public function __construct( $mode = null ) {
-		$this->mode = isset( self::URLS[ $mode ] ) ? $mode : Options::mode();
+		$this->mode = null !== $mode && isset( self::URLS[ $mode ] ) ? $mode : Options::mode();
 	}
 
 	/** Crea un pago. Un rechazo también es una respuesta válida. */

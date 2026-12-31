@@ -27,6 +27,7 @@ jQuery( function ( $ ) {
 			return;
 		}
 		sending = true;
+		clear();
 		form.tokenize()
 			.then( ( data ) => {
 				Object.entries( data ).forEach( ( [ name, value ] ) => {
@@ -39,6 +40,7 @@ jQuery( function ( $ ) {
 				ready = true;
 				sending = false;
 				submit();
+				ready = false; // Si otro plugin frenó el envío, el cliente puede cambiar los datos.
 			} )
 			.catch( () => {
 				sending = false;

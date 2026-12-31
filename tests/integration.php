@@ -532,6 +532,120 @@ $start  = count( $requests );
 Payments::reconcile( $id );
 check( 'corte después de cobrar: la tarea completa el pedido', array( $before, fresh( $id )->get_status(), calls( $start ) ), array( array( 'pending', 1 ), 'processing', array() ) );
 
+// Lo mismo, con el pedido ya pagado y el intento sin cerrar.
+$id = order();
+add_action( 'woocommerce_payment_complete', $cut );
+try {
+	pay( $id );
+} catch ( Error $e ) {
+	unset( $e );
+}
+remove_action( 'woocommerce_payment_complete', $cut );
+$before = array( Payments::is_pending( fresh( $id ) ), details( $id )['state'] ?? '', fresh( $id )->get_status() );
+$count = count( $bank );
+check( 'corte al anotar el cobro: no se pierde ni se repite', array( $before, pay( $id ), Payments::is_pending( fresh( $id ) ), fresh( $id )->get_status(), count( $bank ) - $count ), array( array( true, 'captured', 'processing' ), 'success', false, 'processing', 0 ) );
+
+// Una autorización que no se pudo anular, porque otra operación tenía el pedido o porque Payway no respondió.
+$id = $two();
+$wpdb->insert( $wpdb->options, array( 'option_name' => "pwfw_lock_$id", 'option_value' => time(), 'autoload' => 'no' ) );
+fresh( $id )->update_status( 'cancelled' );
+$before = array( details( $id )['state'], count( $task( $id ) ) );
+$wpdb->delete( $wpdb->options, array( 'option_name' => "pwfw_lock_$id" ) );
+$offline = true;
+Payments::reconcile( $id );
+$offline  = false;
+$before[] = count( $task( $id ) );
+Payments::reconcile( $id );
+check( 'cancelado con el pedido en uso: se anula después', array( $before, details( $id )['state'], count( $task( $id ) ) ), array( array( 'authorized', 1, 1 ), 'voided', 0 ) );
+$id = $two();
+fresh( $id )->update_meta_data( 'x', 1 );
+Payments::reconcile( $id );
+check( 'una autorización sin nada pendiente no se toca', details( $id )['state'], 'authorized' );
+
+$id = order();
+pay( $id );
+gateway()->process_refund( $id, '50' );
+fresh( $id )->update_status( 'pending' );
+check( 'devuelto en parte y reabierto: no dice que está pago', 0 === strpos( pay( $id ), 'Este pedido ya tiene un pago' ) );
+
+// Lo cancelan mientras se espera la respuesta.
+foreach ( array( 'pre_approved' => array( 'cancelled', 'voided', 'annulled' ), 'approved' => array( 'processing', 'captured', 'approved' ) ) as $status => $expected ) {
+	$id = $unknown();
+	fresh( $id )->update_status( 'cancelled' );
+	$number          = 610 + count( $bank );
+	$bank[ $number ] = array( 'id' => $number, 'site_transaction_id' => fresh( $id )->get_meta( Payments::META_PENDING )['reference'], 'status' => $status, 'amount' => 10010, 'payment_method_id' => 1 );
+	Payments::reconcile( $id );
+	check( "cancelado y después $status", array( fresh( $id )->get_status(), details( $id )['state'], $bank[ $number ]['status'] ), $expected );
+}
+check( 'si ya se cobró, lo avisa', false !== strpos( notes( $id ), 'ATENCIÓN, el pedido estaba cancelado' ) );
+
+// La anulación de un pedido fallido no se pudo hacer y el cliente vuelve a pagar.
+$id      = $two();
+$offline = true;
+fresh( $id )->update_status( 'failed' );
+$offline = false;
+$count   = count( $bank );
+$result  = pay( $id );
+Payments::reconcile( $id );
+check( 'fallido con la tarjeta autorizada: usa esa autorización', array( $result, fresh( $id )->get_status(), details( $id )['state'], count( $bank ) - $count ), array( 'success', 'on-hold', 'authorized', 0 ) );
+
+// El proceso se corta mientras se cobra una autorización.
+$id  = $two();
+$cut = static function ( $pre, $args ) {
+	if ( 'PUT' === $args['method'] ) {
+		throw new Error( 'corte' );
+	}
+	return $pre;
+};
+add_filter( 'pre_http_request', $cut, 1, 2 );
+try {
+	fresh( $id )->update_status( 'processing' );
+} catch ( Error $e ) {
+	unset( $e );
+}
+remove_filter( 'pre_http_request', $cut, 1 );
+$before    = array( fresh( $id )->get_status(), details( $id )['state'], count( $task( $id ) ) );
+$replies[] = $refused;
+Payments::reconcile( $id );
+$before[] = fresh( $id )->get_status();
+fresh( $id )->update_status( 'processing' );
+check( 'corte al cobrar la autorización: no queda como pagado sin cobrar', array( $before, details( $id )['state'], count( $task( $id ) ) ), array( array( 'processing', 'authorized', 1, 'on-hold' ), 'captured', 0 ) );
+
+// WooCommerce rehace el pedido cuando el cliente reintenta: se pierde el recargo del intento que sí se cobró.
+$lose = static function ( $status ) use ( &$bank, &$offline ) {
+	$id      = order();
+	$offline = true;
+	pay( $id, array( 'pwfw_plan' => '6' ) );
+	$offline = false;
+	$order   = fresh( $id );
+	$pending = $order->get_meta( Payments::META_PENDING );
+	$order->remove_order_items( 'fee' );
+	$order->set_total( '100.10' );
+	$order->set_status( 'pending' );
+	$order->save();
+	$bank[ 700 + $id ] = array( 'id' => 700 + $id, 'site_transaction_id' => $pending['reference'], 'status' => $status, 'amount' => 11512, 'payment_method_id' => 1 );
+	return $id;
+};
+$id     = $lose( 'approved' );
+$result = pay( $id );
+check( 'el recargo cobrado vuelve al pedido', array( $result, fresh( $id )->get_total(), count( fresh( $id )->get_fees() ), details( $id )['cents'] ), array( 'success', '115.12', 1, 11512 ) );
+check( 'y se puede devolver completo', gateway()->process_refund( $id, '115.12' ) );
+$id = $lose( 'pre_approved' );
+pay( $id );
+fresh( $id )->update_status( 'processing' );
+check( 'en dos pasos se cobra con el recargo', $bank[ 700 + $id ]['amount'], 11512 );
+$id    = order();
+$order = fresh( $id );
+$fee   = new WC_Order_Item_Fee();
+$fee->set_total( '15.02' );
+$fee->add_meta_data( Payments::META_FEE, 'yes', true );
+$order->add_item( $fee );
+$order->set_total( '115.12' );
+$order->save();
+$_POST = array( 'payment_method' => 'bacs' );
+do_action( 'woocommerce_before_pay_action', fresh( $id ) );
+check( 'con otro medio de pago no se cobra el recargo', array( fresh( $id )->get_total(), count( fresh( $id )->get_fees() ) ), array( '100.10', 0 ) );
+
 // Otro intento cobra justo antes de que la consulta tome el bloqueo.
 $id    = $unknown();
 $order = fresh( $id );
@@ -570,6 +684,180 @@ $order->save();
 $bank[602] = array( 'id' => 602, 'site_transaction_id' => $order->get_meta( Payments::META_PENDING )['reference'], 'status' => 'approved', 'amount' => 10010, 'payment_method_id' => 1 );
 Payments::reconcile( $id );
 check( 'contra entrega y además cobrado: avisa', array( false !== strpos( notes( $id ), 'ATENCIÓN' ), Payments::details( fresh( $id ) ) ), array( true, array() ) );
+
+// Mientras Payway responde, el cliente paga en otra pestaña con otra pasarela.
+$id     = order();
+$during = static function () use ( $id ) {
+	$order = fresh( $id );
+	$order->set_payment_method( 'mobbex' );
+	$order->payment_complete( 'MBX-2' );
+};
+pay( $id );
+$during = null;
+check( 'dos pagos a la vez: avisa y conserva el otro', array( fresh( $id )->get_payment_method(), fresh( $id )->get_transaction_id(), false !== strpos( notes( $id ), 'ATENCIÓN' ) ), array( 'mobbex', 'MBX-2', true ) );
+
+// Reintentos y pagos anulados.
+$cancelled = static function () use ( $two ) {
+	$id = $two();
+	fresh( $id )->update_status( 'cancelled' );
+	fresh( $id )->update_status( 'pending' );
+	return $id;
+};
+$confirm = static function ( $id, $status ) use ( &$bank ) {
+	$number          = 800000 + $id;
+	$bank[ $number ] = array( 'id' => $number, 'site_transaction_id' => fresh( $id )->get_meta( Payments::META_PENDING )['reference'], 'status' => $status, 'amount' => 10010, 'payment_method_id' => 1 );
+	Payments::reconcile( $id );
+};
+$id        = $two();
+$replies[] = array( 500, array( 'x' => 1 ) );
+fresh( $id )->update_status( 'processing' );
+fresh( $id )->update_status( 'cancelled' );
+fresh( $id )->update_status( 'pending' );
+$offline = true;
+pay( $id );
+$offline = false;
+$confirm( $id, 'approved' );
+check( 'cobro posterior a uno anulado: no parece de otro medio', array( fresh( $id )->get_status(), details( $id )['state'] ?? '', false !== strpos( notes( $id ), 'ATENCIÓN' ) ), array( 'processing', 'captured', false ) );
+
+$id      = $two();
+$payment = details( $id )['id'];
+$offline = true;
+fresh( $id )->update_status( 'failed' );
+$offline                    = false;
+$bank[ $payment ]['status'] = 'annulled';
+check( 'la autorización ya no existe en Payway: se cobra de nuevo', array( pay( $id ), details( $id )['state'], $payment !== details( $id )['id'] ), array( 'success', 'captured', true ) );
+
+$id        = order();
+$replies[] = 'pre_approved';
+$during    = static function () use ( $id ) {
+	fresh( $id )->update_status( 'cancelled' );
+};
+pay( $id );
+$during = null;
+$before = array( details( $id )['state'], count( $task( $id ) ) );
+Payments::reconcile( $id );
+check( 'cancelado durante la autorización: se anula sola', array( $before, details( $id )['state'], fresh( $id )->get_status() ), array( array( 'authorized', 1 ), 'voided', 'cancelled' ) );
+
+$id      = $two();
+$offline = true;
+fresh( $id )->update_status( 'cancelled' );
+$offline = false;
+as_unschedule_all_actions( Payments::HOOK_RECONCILE, array( $id ), 'pwfw' );
+$wpdb->insert( $wpdb->options, array( 'option_name' => "pwfw_lock_$id", 'option_value' => time(), 'autoload' => 'no' ) );
+Payments::reconcile( $id );
+$wpdb->delete( $wpdb->options, array( 'option_name' => "pwfw_lock_$id" ) );
+check( 'la tarea encuentra el pedido en uso: se reprograma', count( $task( $id ) ), 1 );
+
+$id        = $two();
+$replies[] = $refused;
+fresh( $id )->update_status( 'cancelled' );
+for ( $i = 0; $i < 12; $i++ ) {
+	do_action( 'pwfw_daily' );
+	if ( $task( $id ) ) {
+		$replies[] = $refused;
+		ActionScheduler::runner()->process_action( $task( $id )[0] );
+	}
+}
+$replies = array();
+check( 'Payway no deja anular: dos avisos y no sigue', array( substr_count( notes( $id ), 'no se pudo anular' ), count( $task( $id ) ) ), array( 2, 0 ) );
+
+$id        = order();
+$replies[] = 'pre_approved';
+pay( $id, array( 'pwfw_plan' => '6' ) );
+fresh( $id )->update_status( 'failed' );
+$_POST = array( 'payment_method' => 'bacs' );
+do_action( 'woocommerce_before_pay_action', fresh( $id ) );
+check( 'anulado y pagado con otro medio: sin recargo', fresh( $id )->get_total(), '100.10' );
+
+// Un pedido que ya tuvo otro pago vuelve a pagarse, y la respuesta se pierde.
+foreach ( array( 'pre_approved' => array( 'on-hold', 'authorized' ), 'approved' => array( 'processing', 'captured' ) ) as $status => $expected ) {
+	$id    = order();
+	$order = fresh( $id );
+	$order->payment_complete( 'MBX-9' );
+	fresh( $id )->update_status( 'failed' );
+	$offline = true;
+	pay( $id );
+	$offline = false;
+	$confirm( $id, $status );
+	check( "pago anterior fallido y uno nuevo $status: vale el nuevo", array( fresh( $id )->get_status(), details( $id )['state'] ?? '', $bank[ 800000 + $id ]['status'], false !== strpos( notes( $id ), 'MBX-9' ) ), array( $expected[0], $expected[1], $status, true ) );
+}
+$id = $two();
+wc_create_refund( array( 'order_id' => $id, 'amount' => '100.10', 'refund_payment' => true ) );
+fresh( $id )->update_status( 'pending' );
+$replies[] = 'pre_approved';
+pay( $id );
+fresh( $id )->update_status( 'processing' );
+check( 'devuelto entero, reabierto y pagado: se cobra el total, sin avisos falsos', array( details( $id )['cents'], fresh( $id )->get_status(), false !== strpos( notes( $id ), 'no coincide' ) ), array( 10010, 'processing', false ) );
+// Otra pasarela registra su cobro justo después de esta autorización.
+$id    = $two();
+$order = fresh( $id );
+$order->set_payment_method( 'mobbex' );
+$order->set_transaction_id( 'MBX-3' );
+$order->set_status( 'processing' );
+$order->save();
+check( 'autorizado aquí y cobrado por otra pasarela: se anula', array( end( $bank )['status'], fresh( $id )->get_transaction_id(), fresh( $id )->get_status() ), array( 'annulled', 'MBX-3', 'processing' ) );
+
+$id    = order();
+pay( $id );
+$order = fresh( $id );
+$order->update_meta_data( Payments::META_PENDING, array( 'reference' => 'x', 'mode' => 'test', 'time' => time() ) );
+$order->set_transaction_id( 'MBX-4' );
+$order->save();
+Payments::reconcile( $id );
+check( 'dos cobros a la vez y un corte: avisa', array( false !== strpos( notes( $id ), 'ATENCIÓN' ), Payments::is_pending( fresh( $id ) ), fresh( $id )->get_transaction_id() ), array( true, false, 'MBX-4' ) );
+
+// El proceso se corta al guardar la línea del recargo: el total ya lo incluye.
+foreach ( array( 'pay' => '115.12', 'other' => '100.10' ) as $next => $expected ) {
+	$id  = order();
+	$cut = static function ( $query ) {
+		if ( false !== strpos( $query, 'Costo de financiación' ) && false !== strpos( $query, 'order_items' ) ) {
+			throw new Error( 'corte' );
+		}
+		return $query;
+	};
+	add_filter( 'query', $cut );
+	try {
+		pay( $id, array( 'pwfw_plan' => '6' ) );
+	} catch ( Error $e ) {
+		unset( $e );
+	}
+	remove_filter( 'query', $cut );
+	$wpdb->delete( $wpdb->options, array( 'option_name' => "pwfw_lock_$id" ) );
+	$order  = fresh( $id );
+	$before = array( $order->get_total(), count( $order->get_fees() ) );
+	if ( Payments::is_pending( $order ) ) {
+		$pending         = $order->get_meta( Payments::META_PENDING );
+		$pending['time'] -= 500;
+		$order->update_meta_data( Payments::META_PENDING, $pending );
+		$order->save_meta_data();
+	}
+	if ( 'pay' === $next ) {
+		pay( $id, array( 'pwfw_plan' => '6' ) );
+	} else {
+		$_POST = array( 'payment_method' => 'bacs' );
+		do_action( 'woocommerce_before_pay_action', fresh( $id ) );
+	}
+	check( "corte al guardar el recargo ($next): no se suma dos veces", array( $before, fresh( $id )->get_total() ), array( array( '115.12', 0 ), $expected ) );
+}
+
+$id  = $two();
+$cut = static function ( $pre, $args ) use ( $id, &$cut ) {
+	if ( 'PUT' === $args['method'] ) {
+		remove_filter( 'pre_http_request', $cut, 5 );
+		fresh( $id )->update_status( 'cancelled' );
+	}
+	return $pre;
+};
+add_filter( 'pre_http_request', $cut, 5, 2 );
+Payments::capture( $id );
+check( 'cancelado mientras se cobraba: avisa', array( details( $id )['state'], false !== strpos( notes( $id ), 'ATENCIÓN, el pedido estaba cancelado' ) ), array( 'captured', true ) );
+
+$id    = $two();
+$order = fresh( $id );
+$order->set_status( 'pending' );
+$order->save();
+Payments::reconcile( $id );
+check( 'autorizado y pendiente, sin intento abierto: pasa a espera', fresh( $id )->get_status(), 'on-hold' );
 
 echo "ClearSale\n";
 if ( $has_clearsale ) {
@@ -643,6 +931,53 @@ if ( $has_clearsale ) {
 	\CSFW\Analysis::apply( fresh( $id ), 'APA', '5' );
 	check( 'aprobado', fresh( $id )->get_status(), 'processing' );
 
+	$id      = $cancelled();
+	$offline = true;
+	pay( $id );
+	$offline = false;
+	$count   = count( $antifraud );
+	\CSFW\Analysis::submit( $id );
+	\CSFW\Analysis::hold_new();
+	\CSFW\Analysis::submit( $id );
+	$before = array( fresh( $id )->get_status(), count( $antifraud ) - $count );
+	$confirm( $id, 'pre_approved' );
+	check( 'segundo intento sin confirmar: no se analiza hasta confirmarse', array( $before, details( $id )['state'], $analysis( $id ) ), array( array( 'on-hold', 0 ), 'authorized', 'queued' ) );
+	clearsale( array( 'send_statuses' => array( 'on-hold', 'processing' ), 'status_approved' => '' ) );
+	$id = $unknown();
+	\CSFW\Analysis::enqueue( fresh( $id ) );
+	\CSFW\Analysis::submit( $id );
+	\CSFW\Analysis::apply( fresh( $id ), 'APA', '5' );
+	$confirm( $id, 'pre_approved' );
+	check( 'aprobado antes de confirmar una autorización: no se anula', array( details( $id )['state'], $bank[ 800000 + $id ]['status'] ), array( 'authorized', 'pre_approved' ) );
+	clearsale();
+	$id        = $two();
+	\CSFW\Analysis::submit( $id );
+	$replies[] = $refused;
+	\CSFW\Analysis::apply( fresh( $id ), 'APA', '5' );
+	$replies[] = $refused;
+	fresh( $id )->update_status( 'processing' );
+	$before = fresh( $id )->get_status();
+	Payments::reconcile( $id );
+	check( 'aprobado y dos cobros fallidos: se sigue reintentando', array( $before, fresh( $id )->get_status(), details( $id )['state'] ), array( 'on-hold', 'processing', 'captured' ) );
+	$id        = order();
+	$replies[] = 'review';
+	pay( $id );
+	$bank[ array_key_last( $bank ) ]['status'] = 'pre_approved';
+	$cut = static function ( $order ) use ( $id ) {
+		if ( $order->get_id() === $id && Payments::details( $order ) ) {
+			throw new Error( 'corte' );
+		}
+	};
+	add_action( 'woocommerce_after_order_object_save', $cut );
+	try {
+		Payments::reconcile( $id );
+	} catch ( Error $e ) {
+		unset( $e );
+	}
+	remove_action( 'woocommerce_after_order_object_save', $cut );
+	Payments::reconcile( $id );
+	check( 'corte al anotar la autorización: igual se analiza', array( fresh( $id )->get_status(), details( $id )['state'], $analysis( $id ) ), array( 'on-hold', 'authorized', 'queued' ) );
+
 	$id = $two();
 	\CSFW\Analysis::submit( $id );
 	check( 'dos pasos: se analiza antes de cobrar', array( fresh( $id )->get_status(), details( $id )['state'] ), array( 'csfw-review', 'authorized' ) );
@@ -652,6 +987,67 @@ if ( $has_clearsale ) {
 	\CSFW\Analysis::submit( $id );
 	\CSFW\Analysis::apply( fresh( $id ), 'RPA', '99' );
 	check( 'dos pasos: rechazado se anula', array( fresh( $id )->get_status(), details( $id )['state'] ), array( 'csfw-rejected', 'voided' ) );
+	$id = $two();
+	\CSFW\Analysis::submit( $id );
+	$offline = true;
+	\CSFW\Analysis::apply( fresh( $id ), 'APA', '5' );
+	$offline = false;
+	$before  = array( fresh( $id )->get_status(), details( $id )['state'], count( $task( $id ) ) );
+	Payments::reconcile( $id );
+	check( 'aprobado con Payway caído: se cobra después', array( $before, fresh( $id )->get_status(), details( $id )['state'] ), array( array( 'on-hold', 'authorized', 1 ), 'processing', 'captured' ) );
+	\CSFW\Analysis::apply( fresh( $id ), 'FRD', '99' );
+	check( 'fraude confirmado después de cobrar: se retiene', fresh( $id )->get_status(), 'csfw-rejected' );
+	$id = $two();
+	\CSFW\Analysis::submit( $id );
+	remove_action( 'csfw_status_received', array( 'PWFW\\ClearSale', 'on_decision' ), 10 );
+	\CSFW\Analysis::apply( fresh( $id ), 'RPA', '99' );
+	add_action( 'csfw_status_received', array( 'PWFW\\ClearSale', 'on_decision' ), 10, 2 );
+	as_unschedule_all_actions( Payments::HOOK_RECONCILE, array( $id ), 'pwfw' );
+	do_action( 'pwfw_daily' );
+	Payments::reconcile( $id );
+	check( 'corte antes de anular un rechazado: la revisión diaria lo anula', details( $id )['state'], 'voided' );
+	foreach ( array( 'cancelled', 'failed', 'refunded' ) as $status ) {
+		$id = $two();
+		\CSFW\Analysis::submit( $id );
+		$offline = true;
+		fresh( $id )->update_status( $status );
+		$offline = false;
+		\CSFW\Analysis::apply( fresh( $id ), 'APA', '5' );
+		check( "aprobado después de quedar $status: no se cobra", array( fresh( $id )->get_status(), details( $id )['state'], $bank[ details( $id )['id'] ]['status'] ), array( $status, 'voided', 'annulled' ) );
+	}
+	$id = $two();
+	\CSFW\Analysis::submit( $id );
+	$GLOBALS['current_screen'] = new class() {
+		public function in_admin() {
+			return true;
+		}
+	};
+	wp_set_current_user( get_users( array( 'role' => 'administrator', 'fields' => 'ID' ) )[0] );
+	fresh( $id )->update_status( 'on-hold' );
+	wp_set_current_user( 0 );
+	unset( $GLOBALS['current_screen'] );
+	\CSFW\Analysis::apply( fresh( $id ), 'APA', '5' );
+	check( 'alguien lo pasó a espera: no se cobra solo y avisa', array( details( $id )['state'], false !== strpos( notes( $id ), 'la autorización no se cobró ni se anuló' ) ), array( 'authorized', true ) );
+	clearsale( array( 'status_approved' => 'processing' ) );
+	$id = $two();
+	\CSFW\Analysis::submit( $id );
+	array_push( $replies, $refused, $refused );
+	\CSFW\Analysis::apply( fresh( $id ), 'APA', '5' );
+	$before = array( fresh( $id )->get_status(), details( $id )['state'] );
+	Payments::reconcile( $id );
+	check( 'con estado propio, el cobro que falló también se repite', array( $before, fresh( $id )->get_status(), details( $id )['state'] ), array( array( 'on-hold', 'authorized' ), 'processing', 'captured' ) );
+	clearsale();
+	// El cliente pagó con otra pasarela y ese pago está retenido.
+	$id    = $unknown();
+	$order = fresh( $id );
+	$order->set_payment_method( 'mobbex' );
+	$order->set_transaction_id( 'MBX-1' );
+	$order->set_date_paid( time() );
+	$order->set_status( 'csfw-review' );
+	$order->save();
+	$bank[603] = array( 'id' => 603, 'site_transaction_id' => $order->get_meta( Payments::META_PENDING )['reference'], 'status' => 'approved', 'amount' => 10010, 'payment_method_id' => 1 );
+	Payments::reconcile( $id );
+	check( 'dos cobros, uno retenido: avisa y conserva el otro', array( fresh( $id )->get_payment_method(), fresh( $id )->get_transaction_id(), false !== strpos( notes( $id ), 'ATENCIÓN' ) ), array( 'mobbex', 'MBX-1', true ) );
 	settings( array( 'clearsale_capture' => 'no' ) );
 	$id = $two();
 	\CSFW\Analysis::submit( $id );
@@ -690,8 +1086,14 @@ $order = fresh( $id );
 $order->set_date_created( time() - 8 * DAY_IN_SECONDS );
 $order->update_meta_data( CardData::META, array( 'holder' => 'X' ) );
 $order->save();
+$trashed = order();
+$order   = fresh( $trashed );
+$order->set_date_created( time() - 8 * DAY_IN_SECONDS );
+$order->update_meta_data( CardData::META, array( 'holder' => 'X' ) );
+$order->save();
+$order->delete();
 CardData::forget_old();
-check( 'se borran a los siete días', fresh( $id )->meta_exists( CardData::META ), false );
+check( 'se borran a los siete días, también en la papelera', array( fresh( $id )->meta_exists( CardData::META ), fresh( $trashed )->get_status(), fresh( $trashed )->meta_exists( CardData::META ) ), array( false, 'trash', false ) );
 require_once WC_ABSPATH . 'includes/admin/class-wc-admin-settings.php';
 $gateway = gateway();
 $gateway->init_form_fields();
@@ -705,6 +1107,15 @@ $user = wp_insert_user( array( 'user_login' => 'pwfw' . wp_rand(), 'user_pass' =
 wp_set_current_user( $user );
 $rest = rest_do_request( new WP_REST_Request( 'GET', '/wc/v3/payment_gateways/pwfw' ) );
 check( 'la API de WooCommerce no muestra la clave privada', array( $rest->get_status(), false !== strpos( wp_json_encode( $rest->get_data() ), 'PRIVADA' ), $rest->get_data()['settings']['public_key_test']['value'] ), array( 200, false, 'PUBLICA-PRUEBA' ) );
+$rest = new WP_REST_Request( 'PUT', '/wc/v3/payment_gateways/pwfw' );
+$rest->set_body_params( array( 'settings' => array( 'private_key_test' => '', 'title' => 'Tarjeta' ) ) );
+$rest = rest_do_request( $rest )->get_status();
+check( 'guardar por la API con la clave vacía conserva la anterior', array( $rest, get_option( 'woocommerce_pwfw_settings' )['private_key_test'], get_option( 'woocommerce_pwfw_settings' )['title'] ), array( 200, 'PRIVADA-PRUEBA', 'Tarjeta' ) );
+$order = fresh( $id );
+$order->update_meta_data( CardData::META, array( 'holder' => 'TITULAR-SECRETO' ) );
+$order->save();
+$rest = wp_json_encode( rest_do_request( new WP_REST_Request( 'GET', "/wc/v3/orders/$id" ) )->get_data() );
+check( 'la API de WooCommerce no muestra los datos del titular', array( false !== strpos( $rest, 'TITULAR-SECRETO' ), false !== strpos( $rest, '_pwfw_payment' ) ), array( false, true ) );
 wp_set_current_user( 0 );
 require_once ABSPATH . 'wp-admin/includes/user.php';
 wp_delete_user( $user );

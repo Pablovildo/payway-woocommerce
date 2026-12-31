@@ -2,7 +2,7 @@
 
 [Español](guia.es.md) · **English** · [Português](guia.pt-BR.md)
 
-Documented version: 0.1.2. Last updated: December 30, 2026.
+Documented version: 0.1.3. Last updated: December 31, 2026.
 
 ## 1. Summary
 
@@ -33,19 +33,21 @@ Payway configures each merchant in one of these modes. The plugin recognizes it 
 ### Protection against double charges
 
 - Each attempt carries a unique reference. If Payway's response is lost, the plugin looks for the payment by that reference instead of charging again.
-- If the result is unknown, the order stays "On hold" and is checked after 2, 5, 15 and 60 minutes, and after 3, 12 and 24 hours. The customer sees that the payment is being confirmed.
+- If the result is unknown, the order stays "On hold" and is checked automatically for about 40 hours: after 2 minutes the first time, then with longer waits. The customer sees that the payment is being confirmed.
 - If Payway does not know the payment after three checks, the order changes to "Failed" and the customer can try again.
 - A double click does not create two charges.
+- If the order is cancelled while the payment is in doubt and an authorization appears later, it is voided. If a charge appears, the order returns to "Processing" with an **ATENCIÓN** (attention) note: prepare the order or return the money.
+- If the customer also pays with another method at the same time, the order keeps that other payment. A Payway authorization is voided automatically; a charge is reported with an **ATENCIÓN** note so you can refund it in Payway's panel.
 - While the payment is unconfirmed, the order is not sent to ClearSale. A ClearSale approval does not mark an order without a payment as paid.
-- If the scheduled task is interrupted or the plugin was inactive, a daily review resumes the checks.
+- If the scheduled task is interrupted or the plugin was inactive, a daily review resumes the checks, and also any pending charges and voids.
 
 ## 3. Requirements
 
 - WordPress 6.5, WooCommerce 8.2 and PHP 7.4, or later versions.
 - A store in Argentine pesos (ARS), with HTTPS in production.
 - A Payway public key and private key for each environment. soporte@payway.com.ar provides them.
-- A working WP-Cron, to confirm payments without a response.
-- For the fraud analysis, Antifraude ClearSale para WooCommerce 0.7.0 or later.
+- A working WP-Cron, to confirm payments without a response and to retry failed charges or voids.
+- For the fraud analysis, Antifraude ClearSale para WooCommerce 0.7.2 or later. Update both plugins together.
 
 It works with the classic checkout, the block-based checkout, the "Pay for order" page, and HPOS.
 
@@ -98,6 +100,7 @@ Each plan is written `installments=code:rate`. The code and the rate are optiona
 | Empty | The card is not offered |
 
 - The surcharge is added to the order as "Costo de financiación" (financing cost), without taxes. Ask your accountant whether taxes apply.
+- If the customer switches to another payment method, the surcharge is removed from the order.
 - Payway and ClearSale receive the same total that the order shows.
 - Debit and prepaid cards only accept 1 installment.
 - The merchant is responsible for disclosing the total financial cost required by Argentine regulations. The plugin shows the installment and the total, not the CFT.
@@ -138,9 +141,12 @@ If a custom field for the buyer's document is configured in ClearSale, it takes 
 | Find out about an unconfirmed payment | The action "Payway: consultar el pago" |
 
 - The current order total is charged. Payway can reject an amount outside the range configured for the merchant.
-- If it cannot be charged, the order goes back to "On hold" and the reason is saved in the notes.
+- If it cannot be charged, the order goes back to "On hold" and the reason is saved in the notes. When the order status or the ClearSale decision calls for the charge or the void, it is retried automatically for about 40 hours. If that fails too, an **ATENCIÓN** (attention) note asks you to check it in the Payway panel.
 - Cancelling an order that was already charged does **not** return the money: use **Refund**.
-- If Payway rejects a refund or a void, it is not recorded as done and the reason is shown. When you cancel an authorized order, check the note: if the void failed, the order is cancelled but the authorization is still active. Use the void action or the Payway panel.
+- A ClearSale decision does not charge an order that was already cancelled, failed or refunded. If someone changed the status first, a note says that the authorization has been neither charged nor voided.
+- If the order is cancelled while Payway is charging the authorization, the charge may still go through. The order changes to "Processing" with an **ATENCIÓN** (attention) note: prepare it or return the money.
+- If you turn "charge on approval" back on after having it off, the daily review charges the active authorizations that ClearSale approved in the meantime.
+- If Payway rejects a refund or a void, it is not recorded as done and the reason is shown. When you cancel an authorized order, check the note: if the void failed, the authorization stays active until a retry voids it. You can also use the void action or the Payway panel.
 - If Payway does not confirm a refund, check the payment in its panel before repeating it. When you repeat it, the plugin compares the balance with Payway: if it was already done, it only records it; if the amounts do not match, it refunds nothing.
 
 ## 8. Security and privacy
@@ -150,6 +156,7 @@ If a custom field for the buyer's document is configured in ClearSale, it takes 
 - The cardholder, DNI and expiration date are saved only if ClearSale analyzes the gateway. They are deleted when ClearSale receives the order, or if the payment fails, is cancelled or is refunded; if the order is abandoned, after seven days. Also when the plugin is uninstalled.
 - The order keeps the BIN, last 4 digits, brand, installments, ticket and IDs as history.
 - The logs (**WooCommerce > Status > Logs**, source `payway`) contain no personal data, card data or keys.
+- The WooCommerce REST API and its webhooks do not include the cardholder, DNI or expiration date. Saving the settings through the API without a private key keeps the existing one.
 - The form is on the store's page, so the merchant still has PCI DSS obligations. Confirm with Payway which questionnaire applies.
 - Mention Payway and ClearSale in the privacy policy.
 
@@ -207,9 +214,9 @@ The data is read from the order with WooCommerce functions (`$order->get_meta()`
 
 | Metadata | Content |
 |---|---|
-| `_pwfw_payment` | `id`, `state` (`captured`, `authorized` or `voided`), `mode`, `reference`, `cents`, `refunded`, `method_id`, `brand`, `bin`, `last4`, `installments`, `ticket`, `authorization`, `time` |
+| `_pwfw_payment` | `id`, `state` (`captured`, `authorized` or `voided`), `mode`, `reference`, `cents`, `refunded`, `returned`, `method_id`, `brand`, `bin`, `last4`, `installments`, `rate`, `ticket`, `authorization`, `time` |
 | `_pwfw_card` | `holder`, `document`, `expiry` (MM/YYYY). Temporary |
-| `_pwfw_pending` | Unconfirmed attempt |
+| `_pwfw_pending` | Open attempt. It is deleted once the order finishes changing status |
 
 | Filter | Use |
 |---|---|

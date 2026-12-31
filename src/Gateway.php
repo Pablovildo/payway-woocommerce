@@ -228,7 +228,7 @@ class Gateway extends \WC_Payment_Gateway {
 				'plans'   => array_values( $card['plans'] ),
 			);
 		}
-		$locale = str_replace( '_', '-', get_locale() );
+		$locale = implode( '-', array_slice( explode( '_', get_locale() ), 0, 2 ) );
 		return array(
 			'url'      => Api::URLS[ Options::mode() ] . '/tokens',
 			'key'      => Options::key( 'public', Options::mode() ),

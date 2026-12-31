@@ -62,6 +62,20 @@ final class Plugin {
 			2
 		);
 
+		// Como en la pantalla de ajustes, una clave privada vacía conserva la guardada.
+		add_filter(
+			'woocommerce_gateway_' . Gateway::ID . '_settings_values',
+			static function ( $settings ) {
+				$saved = (array) get_option( 'woocommerce_' . Gateway::ID . '_settings', array() );
+				foreach ( array( 'private_key_' . Options::TEST, 'private_key_' . Options::LIVE ) as $key ) {
+					if ( '' === (string) ( $settings[ $key ] ?? '' ) && ! empty( $saved[ $key ] ) ) {
+						$settings[ $key ] = $saved[ $key ];
+					}
+				}
+				return $settings;
+			}
+		);
+
 		Payments::init();
 		CardData::init();
 		ClearSale::init();
